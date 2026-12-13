@@ -20,7 +20,7 @@ perms = '''    <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
 '''
 if 'READ_MEDIA_AUDIO' not in s:
-    s = s.replace('<application', perms + '    <application android:usesCleartextTraffic="true"', 1)
+    s = s.replace('<application', perms + '    <application android:usesCleartextTraffic="true" android:requestLegacyExternalStorage="true"', 1)
 
 s = re.sub(r'android:label="[^"]*"', 'android:label="Hu92player"', s, count=1)
 
@@ -108,8 +108,13 @@ subprojects {
 g = open(gp, encoding='utf-8').read()
 g2 = re.sub(r'compileSdk(Version)?\s*=?\s*flutter\.compileSdkVersion', 'compileSdk = 37', g)
 if g2 != g:
-    open(gp, 'w', encoding='utf-8').write(g2)
     print('app compileSdk -> 37')
+
+# الحد الأدنى: أندرويد 10 (API 29) وما فوق
+g3 = re.sub(r'minSdk(Version)?[ \t]*=?[ \t]*[^\n]+', 'minSdk = 29', g2, count=1)
+print('minSdk -> 29' if g3 != g2 or 'minSdk = 29' in g3 else 'WARNING: minSdk line not found')
+if g3 != g:
+    open(gp, 'w', encoding='utf-8').write(g3)
 
 with open('android/gradle.properties', 'a', encoding='utf-8') as f:
     f.write('\nkotlin.jvm.target.validation.mode=warning\n')
