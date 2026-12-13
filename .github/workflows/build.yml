@@ -43,22 +43,13 @@ jobs:
         run: |
           echo "v=$(grep '^version:' pubspec.yaml | sed 's/version: *//' | cut -d+ -f1)" >> "$GITHUB_OUTPUT"
 
-      # APK واحد يعمل على كل المعالجات (arm64 / armv7 / x86_64) — الأسهل للتثبيت
-      - name: Build universal APK
+      # ملف APK واحد فقط يعمل على كل الأجهزة (أندرويد 10 فما فوق)
+      - name: Build APK
         run: |
           flutter build apk --release
           mkdir -p dist
-          cp build/app/outputs/flutter-apk/app-release.apk "dist/Hu92player-v${{ steps.ver.outputs.v }}-universal-release.apk"
-
-      # ملفات أصغر حجماً لكل معالج
-      - name: Build split APKs
-        run: |
-          flutter build apk --release --split-per-abi
-          cd build/app/outputs/flutter-apk
-          for f in app-*-release.apk; do
-            cp "$f" "$GITHUB_WORKSPACE/dist/Hu92player-v${{ steps.ver.outputs.v }}-${f#app-}"
-          done
-          ls -la "$GITHUB_WORKSPACE/dist"
+          cp build/app/outputs/flutter-apk/app-release.apk "dist/Hu92player-v${{ steps.ver.outputs.v }}.apk"
+          ls -la dist
 
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
@@ -66,11 +57,10 @@ jobs:
           tag_name: v${{ steps.ver.outputs.v }}
           name: Hu92player v${{ steps.ver.outputs.v }}
           body: |
-            **أندرويد (10 فما فوق):** حمّل ملف `universal` — يعمل على كل الأجهزة.
-            الملفات الأصغر: `arm64-v8a` (أغلب الهواتف الحديثة)، `armeabi-v7a` (الأجهزة القديمة)، `x86_64` (المحاكيات).
+            **أندرويد (10 فما فوق):** حمّل ملف `Hu92player-v*.apk` — ملف واحد يعمل على كل الأجهزة.
 
             **ويندوز:** حمّل `Hu92player-Windows-*.zip` ثم فك الضغط وشغّل `hu92player.exe`.
-          files: dist/Hu92player-*.apk
+          files: dist/Hu92player-v${{ steps.ver.outputs.v }}.apk
 
   windows:
     needs: android
