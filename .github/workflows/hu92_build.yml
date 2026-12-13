@@ -1,0 +1,106 @@
+name: Build Hu92player
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Create platform folders
+        run: |
+          flutter create --platforms=android,windows --org com.hu92 --project-name hu92player .
+          rm -rf test
+
+      - name: Patch Android project
+        run: python3 tools/patch_android.py
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Generate app icons
+        run: dart run flutter_launcher_icons
+
+      - name: Build APK
+        run: flutter build apk --release --split-per-abi
+
+      - name: Read app version
+        id: ver
+        run: |
+          echo "v=$(grep '^version:' pubspec.yaml | sed 's/version: *//' | cut -d+ -f1)" >> $GITHUB_OUTPUT
+
+      - name: Rename APKs
+        run: |
+          cd build/app/outputs/flutter-apk
+          for f in app-*-release.apk; do
+            mv "$f" "Hu92player-v${{ steps.ver.outputs.v }}-${f#app-}"
+          done
+          ls -la
+
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.v }}
+          name: Hu92player v${{ steps.ver.outputs.v }}
+          files: build/app/outputs/flutter-apk/Hu92player-*.apk
+
+  windows:
+    needs: android
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Create platform folders
+        shell: bash
+        run: |
+          flutter create --platforms=android,windows --org com.hu92 --project-name hu92player .
+          rm -rf test
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Generate app icons
+        run: dart run flutter_launcher_icons
+
+      - name: Build Windows
+        run: flutter build windows --release
+
+      - name: Read app version
+        id: ver
+        shell: pwsh
+        run: |
+          $line = (Select-String -Path pubspec.yaml -Pattern '^version:').Line
+          $v = ($line -replace 'version:\s*','').Split('+')[0]
+          "v=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Package
+        shell: pwsh
+        run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath Hu92player-Windows-v${{ steps.ver.outputs.v }}.zip
+
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.v }}
+          files: Hu92player-Windows-v${{ steps.ver.outputs.v }}.zip
