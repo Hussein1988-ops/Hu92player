@@ -6,6 +6,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'engine.dart';
 import 'now_playing.dart';
 import 'theme.dart';
+import 'widgets.dart';
 
 final _e = Hu92Engine.instance;
 
@@ -26,38 +27,39 @@ void _showTracks(BuildContext context) {
       builder: (ctx, setS) {
         final tracks = pl.state.tracks;
         final cur = pl.state.track;
+        final ac = Theme.of(ctx).colorScheme.primary;
         return SafeArea(
           child: ListView(
             shrinkWrap: true,
             children: [
-              const Padding(
-                padding: EdgeInsets.all(12),
+              Padding(
+                padding: const EdgeInsets.all(12),
                 child: Text('المسار الصوتي',
-                    style: TextStyle(color: kAccent, fontWeight: FontWeight.bold)),
+                    style: TextStyle(color: ac, fontWeight: FontWeight.bold)),
               ),
               for (final t in tracks.audio)
                 ListTile(
                   dense: true,
                   title: Text(_trackLabel(t.id, t.title, t.language)),
                   trailing: cur.audio.id == t.id
-                      ? const Icon(Icons.check, color: kAccent)
+                      ? Icon(Icons.check, color: ac)
                       : null,
                   onTap: () async {
                     await pl.setAudioTrack(t);
                     setS(() {});
                   },
                 ),
-              const Padding(
-                padding: EdgeInsets.all(12),
+              Padding(
+                padding: const EdgeInsets.all(12),
                 child: Text('الترجمة',
-                    style: TextStyle(color: kAccent, fontWeight: FontWeight.bold)),
+                    style: TextStyle(color: ac, fontWeight: FontWeight.bold)),
               ),
               for (final t in tracks.subtitle)
                 ListTile(
                   dense: true,
                   title: Text(_trackLabel(t.id, t.title, t.language)),
                   trailing: cur.subtitle.id == t.id
-                      ? const Icon(Icons.check, color: kAccent)
+                      ? Icon(Icons.check, color: ac)
                       : null,
                   onTap: () async {
                     await pl.setSubtitleTrack(t);
@@ -85,6 +87,24 @@ void _showTracks(BuildContext context) {
   );
 }
 
+/// اسم الفيديو يتحرك في الشريط العلوي إذا كان طويلاً
+Widget _titleBar() => Expanded(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: ListenableBuilder(
+          listenable: Listenable.merge([_e.index, _e.queue]),
+          builder: (_, __) {
+            final c = _e.current;
+            return MarqueeText(
+              c == null ? '' : _e.titleOf(c),
+              style: const TextStyle(
+                  color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600),
+            );
+          },
+        ),
+      ),
+    );
+
 class VideoPage extends StatelessWidget {
   const VideoPage({super.key});
 
@@ -109,7 +129,7 @@ class VideoPage extends StatelessWidget {
           icon: const Icon(Icons.arrow_back, color: Colors.white),
           onPressed: () => Navigator.maybePop(context),
         ),
-        const Spacer(),
+        _titleBar(),
         Builder(builder: tracksBtn),
         Builder(builder: speedBtn),
       ],
@@ -120,7 +140,7 @@ class VideoPage extends StatelessWidget {
       seekGesture: true,
       speedUpOnLongPress: true,
       topButtonBar: [
-        const Spacer(),
+        _titleBar(),
         Builder(builder: tracksBtn),
         Builder(builder: speedBtn),
       ],
@@ -131,7 +151,7 @@ class VideoPage extends StatelessWidget {
           icon: const Icon(Icons.arrow_back, color: Colors.white),
           onPressed: () => Navigator.maybePop(context),
         ),
-        const Spacer(),
+        _titleBar(),
         Builder(builder: tracksBtn),
         Builder(builder: speedBtn),
       ],

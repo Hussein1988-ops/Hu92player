@@ -18,18 +18,22 @@ class Hu92App extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Hu92player',
-      debugShowCheckedModeBanner: false,
-      theme: hu92Theme(),
-      locale: const Locale('ar'),
-      supportedLocales: const [Locale('ar'), Locale('en')],
-      localizationsDelegates: const [
-        GlobalMaterialLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-      ],
-      home: const HomePage(),
+    // تغيير اللون من نافذة الألوان يعيد بناء الثيم فوراً
+    return ValueListenableBuilder<int>(
+      valueListenable: ThemeController.instance.palette,
+      builder: (_, i, __) => MaterialApp(
+        title: 'Hu92player',
+        debugShowCheckedModeBanner: false,
+        theme: hu92Theme(kPalettes[i]),
+        locale: const Locale('ar'),
+        supportedLocales: const [Locale('ar'), Locale('en')],
+        localizationsDelegates: const [
+          GlobalMaterialLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+          GlobalCupertinoLocalizations.delegate,
+        ],
+        home: const HomePage(),
+      ),
     );
   }
 }

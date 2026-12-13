@@ -5,6 +5,24 @@ import 'package:permission_handler/permission_handler.dart';
 
 import 'engine.dart';
 
+/// اسم المجلد الذي يحتوي الملف (للعرض)
+String folderNameOf(Entry e) {
+  if (e.path.startsWith('http')) return '🔗 رابط';
+  final d = p.dirname(e.path);
+  final b = p.basename(d);
+  return b.isEmpty ? d : b;
+}
+
+/// تجميع الملفات حسب المجلد
+Map<String, List<Entry>> groupByFolder(List<Entry> list) {
+  final out = <String, List<Entry>>{};
+  for (final e in list) {
+    if (e.path.startsWith('http')) continue;
+    out.putIfAbsent(p.dirname(e.path), () => <Entry>[]).add(e);
+  }
+  return out;
+}
+
 /// مسح الأجهزة بحثاً عن ملفات الصوت والفيديو
 class Scanner {
   static const _audio = {
@@ -35,6 +53,8 @@ class Scanner {
         '$b/DCIM',
         '$b/Documents',
         '$b/Recordings',
+        '$b/Podcasts',
+        '$b/Audiobooks',
       ];
     }
     final home = Platform.environment['USERPROFILE'] ??

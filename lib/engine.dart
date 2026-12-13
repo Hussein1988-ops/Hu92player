@@ -1,12 +1,21 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:audio_service/audio_service.dart' as svc;
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:path/path.dart' as pth;
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'tags.dart';
+import 'theme.dart';
 
 /// عنصر وسائط (ملف صوت أو فيديو أو رابط)
 class Entry {
@@ -20,7 +29,15 @@ class Entry {
       Entry(j['p'] as String, j['t'] as String, j['v'] == true);
 }
 
-/// المحرك المركزي: مشغل واحد للصوت والفيديو + المعادل + قوائم التشغيل
+/// وسوم الأغنية (العنوان / الفنان / الألبوم)
+class TagInfo {
+  final String title;
+  final String artist;
+  final String album;
+  const TagInfo(this.title, this.artist, this.album);
+}
+
+/// المحرك المركزي: مشغل واحد للصوت والفيديو + المعادل + القوائم + المفضلة + الأغلفة
 class Hu92Engine {
   Hu92Engine._();
   static final Hu92Engine instance = Hu92Engine._();
@@ -30,6 +47,7 @@ class Hu92Engine {
   late final SharedPreferences prefs;
   Hu92Handler? handler;
 
+  // ───────── الحالة ─────────
   final ValueNotifier<List<Entry>> queue = ValueNotifier(<Entry>[]);
   final ValueNotifier<int> index = ValueNotifier(-1);
   final ValueNotifier<bool> shuffle = ValueNotifier(false);
@@ -39,7 +57,22 @@ class Hu92Engine {
       ValueNotifier(List<double>.filled(10, 0));
   final ValueNotifier<Map<String, List<Entry>>> playlists = ValueNotifier({});
 
+  /// كل الملفات التي وجدها المسح
+  final ValueNotifier<List<Entry>> allMedia = ValueNotifier(<Entry>[]);
+  final ValueNotifier<List<Entry>> favorites = ValueNotifier(<Entry>[]);
+  final ValueNotifier<List<Entry>> history = ValueNotifier(<Entry>[]);
+  final Map<String, int> plays = {};
+
+  /// صور مخصصة يحددها المستخدم: مسار الملف -> مسار الصورة
+  final Map<String, String> customCovers = {};
+  final Map<String, TagInfo> tags = {};
+  final ValueNotifier<int> tagsVersion = ValueNotifier<int>(0);
+  final ValueNotifier<int> coverVersion = ValueNotifier<int>(0);
+  final ValueNotifier<bool> indexing = ValueNotifier<bool>(false);
+  final ValueNotifier<DateTime?> sleepEnd = ValueNotifier<DateTime?>(null);
+
   Timer? _sleep;
+  String? _lastTracked;
 
   static const List<int> eqFreqs = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
   static const Map<String, List<double>> eqPresets = {
@@ -60,7 +93,7 @@ class Hu92Engine {
   List<String> get extraRoots => prefs.getStringList('roots') ?? <String>[];
 
   Future<void> addRoot(String path) async {
-    final r = extraRoots;
+    final r = List<String>.of(extraRoots);
     if (!r.contains(path)) {
       r.add(path);
       await prefs.setStringList('roots', r);
@@ -72,8 +105,14 @@ class Hu92Engine {
     player = Player(configuration: const PlayerConfiguration(title: 'Hu92player'));
     controller = VideoController(player);
 
+    ThemeController.instance.load(prefs);
     _loadPlaylists();
     _loadEq();
+    favorites.value = _loadEntries('fav');
+    history.value = _loadEntries('hist');
+    _loadPlays();
+    _loadCovers();
+    await _loadTags();
 
     try {
       // ترميز ترجمات عربية قديمة (cp1256) مع UTF-8
@@ -98,19 +137,40 @@ class Hu92Engine {
     player.stream.playlist.listen((pl) {
       index.value = pl.index;
       handler?.syncItem();
+      _track();
     });
     player.stream.duration.listen((_) => handler?.syncItem());
 
     await applyEq();
   }
 
+  // ───────────── العرض: عنوان / فنان / ألبوم ─────────────
+  String titleOf(Entry en) {
+    if (en.isVideo) return en.title;
+    final t = tags[en.path]?.title.trim() ?? '';
+    return t.isNotEmpty ? t : en.title;
+  }
+
+  String artistOf(Entry en) => tags[en.path]?.artist.trim() ?? '';
+  String albumOf(Entry en) => tags[en.path]?.album.trim() ?? '';
+
   // ───────────── التشغيل ─────────────
   Future<void> playList(List<Entry> list, int start) async {
     if (list.isEmpty) return;
+    _lastTracked = null;
     queue.value = List<Entry>.of(list);
     await player.open(
       Playlist(list.map((e) => Media(e.path)).toList(), index: start),
     );
+  }
+
+  Future<void> enqueue(Entry en) async {
+    if (queue.value.isEmpty) {
+      await playList([en], 0);
+      return;
+    }
+    queue.value = [...queue.value, en];
+    await player.add(Media(en.path));
   }
 
   Future<void> toggleShuffle() async {
@@ -131,9 +191,249 @@ class Hu92Engine {
   void setSleep(Duration? d) {
     _sleep?.cancel();
     _sleep = null;
+    sleepEnd.value = null;
     if (d != null) {
-      _sleep = Timer(d, () => player.pause());
+      sleepEnd.value = DateTime.now().add(d);
+      _sleep = Timer(d, () {
+        player.pause();
+        sleepEnd.value = null;
+      });
     }
+  }
+
+  // ───────────── السجل وعدد مرات التشغيل ─────────────
+  void _track() {
+    final c = current;
+    if (c == null || _lastTracked == c.path) return;
+    _lastTracked = c.path;
+    plays[c.path] = (plays[c.path] ?? 0) + 1;
+    final h = List<Entry>.of(history.value)..removeWhere((e) => e.path == c.path);
+    h.insert(0, c);
+    if (h.length > 100) h.removeRange(100, h.length);
+    history.value = h;
+    _saveHistory();
+  }
+
+  void _saveHistory() {
+    prefs.setString('hist', jsonEncode(history.value.map((e) => e.toJson()).toList()));
+    prefs.setString('plays', jsonEncode(plays));
+  }
+
+  void _loadPlays() {
+    try {
+      final raw = prefs.getString('plays');
+      if (raw == null) return;
+      final j = jsonDecode(raw) as Map<String, dynamic>;
+      j.forEach((k, v) => plays[k] = (v as num).toInt());
+    } catch (_) {}
+  }
+
+  List<Entry> mostPlayed() {
+    final map = <String, Entry>{};
+    for (final e in [...allMedia.value, ...history.value, ...favorites.value]) {
+      map[e.path] = e;
+    }
+    final keys = plays.keys.where((k) => map.containsKey(k)).toList()
+      ..sort((a, b) => (plays[b] ?? 0).compareTo(plays[a] ?? 0));
+    return keys.take(100).map((k) => map[k]!).toList();
+  }
+
+  List<Entry> _loadEntries(String key) {
+    try {
+      final raw = prefs.getString(key);
+      if (raw == null) return <Entry>[];
+      return (jsonDecode(raw) as List)
+          .map((e) => Entry.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+    } catch (_) {
+      return <Entry>[];
+    }
+  }
+
+  // ───────────── المفضلة ─────────────
+  bool isFav(String path) => favorites.value.any((e) => e.path == path);
+
+  Future<void> toggleFav(Entry en) async {
+    final l = List<Entry>.of(favorites.value);
+    final i = l.indexWhere((e) => e.path == en.path);
+    if (i >= 0) {
+      l.removeAt(i);
+    } else {
+      l.insert(0, en);
+    }
+    favorites.value = l;
+    await prefs.setString('fav', jsonEncode(l.map((e) => e.toJson()).toList()));
+  }
+
+  // ───────────── الوسوم (فنان / ألبوم) ─────────────
+  Future<File> _tagFile() async {
+    final d = await getApplicationSupportDirectory();
+    return File(pth.join(d.path, 'tags_v1.json'));
+  }
+
+  Future<void> _loadTags() async {
+    try {
+      final f = await _tagFile();
+      if (!await f.exists()) return;
+      final j = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+      j.forEach((k, v) {
+        final l = (v as List).map((x) => x.toString()).toList();
+        if (l.length >= 3) tags[k] = TagInfo(l[0], l[1], l[2]);
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _saveTags() async {
+    try {
+      final f = await _tagFile();
+      await f.writeAsString(jsonEncode(
+          tags.map((k, v) => MapEntry(k, [v.title, v.artist, v.album]))));
+    } catch (_) {}
+  }
+
+  /// يقرأ وسوم الملفات الجديدة في الخلفية (دفعات) دون تجميد الواجهة
+  Future<void> indexTags(List<Entry> list) async {
+    if (indexing.value) return;
+    indexing.value = true;
+    try {
+      final todo = list
+          .where((x) =>
+              !x.isVideo && !x.path.startsWith('http') && !tags.containsKey(x.path))
+          .map((x) => x.path)
+          .toList();
+      for (var i = 0; i < todo.length; i += 60) {
+        final batch = todo.sublist(i, math.min(i + 60, todo.length));
+        final res = await compute<List<String>, List<String>>(readTagsBatch, batch);
+        for (var k = 0; k + 3 < res.length; k += 4) {
+          tags[res[k]] = TagInfo(res[k + 1], res[k + 2], res[k + 3]);
+        }
+        tagsVersion.value++;
+      }
+      if (todo.isNotEmpty) await _saveTags();
+    } catch (e) {
+      debugPrint('indexTags failed: $e');
+    } finally {
+      indexing.value = false;
+    }
+  }
+
+  // ───────────── صور الأغلفة ─────────────
+  int _running = 0;
+  final List<Completer<void>> _waiters = [];
+
+  /// نسمح بقراءتين فقط بنفس الوقت حتى لا تتجمد الواجهة أثناء التمرير
+  Future<T> _limited<T>(Future<T> Function() f) async {
+    while (_running >= 2) {
+      final c = Completer<void>();
+      _waiters.add(c);
+      await c.future;
+    }
+    _running++;
+    try {
+      return await f();
+    } finally {
+      _running--;
+      if (_waiters.isNotEmpty) _waiters.removeAt(0).complete();
+    }
+  }
+
+  final Map<String, Future<ImageProvider?>> _coverImgs = {};
+  final Map<String, Uri?> _artUris = {};
+
+  Future<Uint8List?> coverBytes(String path) {
+    if (path.startsWith('http')) return Future<Uint8List?>.value(null);
+    return _limited<Uint8List?>(
+        () => compute<String, Uint8List?>(readCover, path));
+  }
+
+  /// الصورة المخصصة أولاً، ثم الغلاف المدمج داخل الملف، وإلا null
+  Future<ImageProvider?> coverFor(Entry en) {
+    if (_coverImgs.length > 60) _coverImgs.clear();
+    return _coverImgs.putIfAbsent(en.path, () async {
+      final cust = customCovers[en.path];
+      if (cust != null && File(cust).existsSync()) {
+        return FileImage(File(cust));
+      }
+      if (en.isVideo) return null;
+      final b = await coverBytes(en.path);
+      return b == null ? null : MemoryImage(b);
+    });
+  }
+
+  /// رابط الصورة لإشعار الأندرويد / شاشة القفل
+  Future<Uri?> coverUri(Entry en) async {
+    if (_artUris.containsKey(en.path)) return _artUris[en.path];
+    Uri? u;
+    final cust = customCovers[en.path];
+    if (cust != null && File(cust).existsSync()) {
+      u = Uri.file(cust);
+    } else if (!en.isVideo) {
+      final b = await coverBytes(en.path);
+      if (b != null) {
+        final dir = await getTemporaryDirectory();
+        final f = File(pth.join(dir.path, 'art_${hashOf(en.path)}.jpg'));
+        if (!f.existsSync()) await f.writeAsBytes(b);
+        u = Uri.file(f.path);
+      }
+    }
+    _artUris[en.path] = u;
+    return u;
+  }
+
+  void _loadCovers() {
+    try {
+      final raw = prefs.getString('covers');
+      if (raw == null) return;
+      final j = jsonDecode(raw) as Map<String, dynamic>;
+      j.forEach((k, v) => customCovers[k] = v.toString());
+    } catch (_) {}
+  }
+
+  void _coversChanged(String path) {
+    _coverImgs.remove(path);
+    _artUris.remove(path);
+    coverVersion.value++;
+    handler?.syncItem();
+  }
+
+  /// يفتح معرض الصور ويحفظ صورة مخصصة لهذا العنصر
+  Future<bool> pickCover(Entry en) async {
+    try {
+      final r = await FilePicker.platform.pickFiles(type: FileType.image);
+      final src = r?.files.single.path;
+      if (src == null) return false;
+      final base = await getApplicationSupportDirectory();
+      final dir = Directory(pth.join(base.path, 'covers'));
+      await dir.create(recursive: true);
+      final name =
+          '${hashOf(en.path)}_${DateTime.now().millisecondsSinceEpoch}${pth.extension(src)}';
+      final dest = pth.join(dir.path, name);
+      await File(src).copy(dest);
+      final old = customCovers[en.path];
+      if (old != null) {
+        try {
+          await File(old).delete();
+        } catch (_) {}
+      }
+      customCovers[en.path] = dest;
+      await prefs.setString('covers', jsonEncode(customCovers));
+      _coversChanged(en.path);
+      return true;
+    } catch (e) {
+      debugPrint('pickCover failed: $e');
+      return false;
+    }
+  }
+
+  Future<void> clearCover(Entry en) async {
+    final old = customCovers.remove(en.path);
+    if (old != null) {
+      try {
+        await File(old).delete();
+      } catch (_) {}
+    }
+    await prefs.setString('covers', jsonEncode(customCovers));
+    _coversChanged(en.path);
   }
 
   // ───────────── المعادل الصوتي ─────────────
@@ -196,6 +496,13 @@ class Hu92Engine {
         jsonEncode(playlists.value
             .map((k, v) => MapEntry(k, v.map((e) => e.toJson()).toList()))),
       );
+
+  Future<void> createPlaylist(String name) async {
+    final m = Map<String, List<Entry>>.of(playlists.value);
+    m.putIfAbsent(name, () => <Entry>[]);
+    playlists.value = m;
+    await _savePlaylists();
+  }
 
   Future<void> addToPlaylist(String name, Entry en) async {
     final m = Map<String, List<Entry>>.of(playlists.value);
@@ -265,11 +572,24 @@ class Hu92Handler extends svc.BaseAudioHandler with svc.SeekHandler {
   void syncItem() {
     final c = e.current;
     if (c == null) return;
+    _publish(c);
+  }
+
+  Future<void> _publish(Entry c) async {
+    Uri? art;
+    try {
+      art = await e.coverUri(c);
+    } catch (_) {}
+    if (e.current?.path != c.path) return;
+    final artist = e.artistOf(c);
+    final album = e.albumOf(c);
     mediaItem.add(svc.MediaItem(
       id: c.path,
-      title: c.title,
-      album: 'Hu92player',
+      title: e.titleOf(c),
+      album: album.isEmpty ? 'Hu92player' : album,
+      artist: artist.isEmpty ? null : artist,
       duration: e.player.state.duration,
+      artUri: art,
     ));
     _broadcast();
   }
