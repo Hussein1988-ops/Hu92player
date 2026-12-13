@@ -3,26 +3,18 @@ name: Build Hu92player
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - 'README.md'
   workflow_dispatch:
 
 permissions:
   contents: write
 
-concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  # ───────────────────────── Android (APK) ─────────────────────────
   android:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -32,14 +24,12 @@ jobs:
           channel: stable
           cache: true
 
-      # المستودع لا يحتوي مجلد android/ لذلك يُنشأ هنا
       - name: Create platform folders
         run: |
           flutter create --platforms=android,windows --org com.hu92 --project-name hu92player .
           rm -rf test
 
-      # صلاحيات + خدمة التشغيل بالخلفية (audio_service) + MainActivity + R8
-      - name: Patch Android project
+      - name: Patch Android project (minSdk 29 = Android 10+)
         run: python3 tools/patch_android.py
 
       - name: Install dependencies
@@ -48,27 +38,27 @@ jobs:
       - name: Generate app icons
         run: dart run flutter_launcher_icons
 
-      - name: Build APK
-        run: flutter build apk --release --split-per-abi
-
       - name: Read app version
         id: ver
         run: |
-          echo "v=$(grep '^version:' pubspec.yaml | sed 's/version: *//' | cut -d+ -f1)" >> $GITHUB_OUTPUT
+          echo "v=$(grep '^version:' pubspec.yaml | sed 's/version: *//' | cut -d+ -f1)" >> "$GITHUB_OUTPUT"
 
-      - name: Rename APKs
+      # APK واحد يعمل على كل المعالجات (arm64 / armv7 / x86_64) — الأسهل للتثبيت
+      - name: Build universal APK
         run: |
+          flutter build apk --release
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-release.apk "dist/Hu92player-v${{ steps.ver.outputs.v }}-universal-release.apk"
+
+      # ملفات أصغر حجماً لكل معالج
+      - name: Build split APKs
+        run: |
+          flutter build apk --release --split-per-abi
           cd build/app/outputs/flutter-apk
           for f in app-*-release.apk; do
-            mv "$f" "Hu92player-v${{ steps.ver.outputs.v }}-${f#app-}"
+            cp "$f" "$GITHUB_WORKSPACE/dist/Hu92player-v${{ steps.ver.outputs.v }}-${f#app-}"
           done
-          ls -la
-
-      - name: Upload APKs as artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Hu92player-Android
-          path: build/app/outputs/flutter-apk/Hu92player-*.apk
+          ls -la "$GITHUB_WORKSPACE/dist"
 
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
@@ -76,32 +66,45 @@ jobs:
           tag_name: v${{ steps.ver.outputs.v }}
           name: Hu92player v${{ steps.ver.outputs.v }}
           body: |
-            ## Hu92player v${{ steps.ver.outputs.v }}
+            **أندرويد (10 فما فوق):** حمّل ملف `universal` — يعمل على كل الأجهزة.
+            الملفات الأصغر: `arm64-v8a` (أغلب الهواتف الحديثة)، `armeabi-v7a` (الأجهزة القديمة)، `x86_64` (المحاكيات).
 
-            **أندرويد:** حمّل ملف `arm64-v8a` (يناسب أغلب الهواتف الحديثة).
-            إذا لم يعمل جرّب `armeabi-v7a` (للأجهزة القديمة).
+            **ويندوز:** حمّل `Hu92player-Windows-*.zip` ثم فك الضغط وشغّل `hu92player.exe`.
+          files: dist/Hu92player-*.apk
 
-            **ويندوز:** حمّل ملف `Hu92player-Windows-*.zip` وفكّ الضغط ثم شغّل `hu92player.exe`.
-          files: build/app/outputs/flutter-apk/Hu92player-*.apk
-
-  # ───────────────────────── Windows (EXE) ─────────────────────────
   windows:
     needs: android
-    if: ${{ !cancelled() }}
-    runs-on: windows-latest
-    timeout-minutes: 45
+    runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          cache: true
+      # سبب فشل ويندوز السابق: flutter-action يحتاج الأمر unzip وهو غير موجود على السيرفر.
+      # هنا ننزّل Flutter يدوياً ونفك الضغط بأداة tar الموجودة في ويندوز.
+      - name: Install Flutter (stable) without unzip
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $json = Invoke-RestMethod -Uri "https://storage.googleapis.com/flutter_infra_release/releases/releases_windows.json"
+          $hash = $json.current_release.stable
+          $rel = $json.releases | Where-Object { $_.hash -eq $hash } | Select-Object -First 1
+          $url = "$($json.base_url)/$($rel.archive)"
+          Write-Host "Downloading $url"
+          $zip = Join-Path $env:RUNNER_TEMP "flutter.zip"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) {
+            Expand-Archive -Path $zip -DestinationPath $env:RUNNER_TEMP -Force
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:RUNNER_TEMP "flutter\bin")
+
+      - name: Flutter version
+        shell: pwsh
+        run: flutter --version
 
       - name: Create platform folders
         shell: bash
         run: |
-          flutter create --platforms=android,windows --org com.hu92 --project-name hu92player .
+          flutter create --platforms=windows --org com.hu92 --project-name hu92player .
           rm -rf test
 
       - name: Install dependencies
@@ -124,12 +127,6 @@ jobs:
       - name: Package
         shell: pwsh
         run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath Hu92player-Windows-v${{ steps.ver.outputs.v }}.zip
-
-      - name: Upload Windows build as artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Hu92player-Windows
-          path: Hu92player-Windows-v${{ steps.ver.outputs.v }}.zip
 
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
