@@ -81,10 +81,8 @@ if os.path.exists(root_kts):
 // Hu92CompileSdk
 subprojects {
     plugins.withId("com.android.library") {
-        afterEvaluate {
-            extensions.configure<com.android.build.gradle.LibraryExtension> {
-                compileSdk = 37
-            }
+        extensions.configure<com.android.build.api.variant.LibraryAndroidComponentsExtension> {
+            finalizeDsl { ext -> ext.compileSdk = 37 }
         }
     }
 }
@@ -98,8 +96,8 @@ elif os.path.exists(root_grv):
 // Hu92CompileSdk
 subprojects {
     plugins.withId('com.android.library') {
-        afterEvaluate {
-            android { compileSdk = 37 }
+        extensions.configure(com.android.build.api.variant.LibraryAndroidComponentsExtension) { ext ->
+            ext.finalizeDsl { dsl -> dsl.compileSdk = 37 }
         }
     }
 }
