@@ -70,4 +70,50 @@ if 'proguard-rules.pro' not in g:
     g, n = re.subn(r'(^\s*release\s*\{[ \t]*\n)', lambda m: m.group(1) + add, g, count=1, flags=re.M)
     print('release block patched:', n)
     open(gp, 'w', encoding='utf-8').write(g)
+
+# ---------- compileSdk 37 لكل مكتبات البلغنز + التطبيق ----------
+root_kts = 'android/build.gradle.kts'
+root_grv = 'android/build.gradle'
+if os.path.exists(root_kts):
+    r = open(root_kts, encoding='utf-8').read()
+    if 'Hu92CompileSdk' not in r:
+        r += """
+// Hu92CompileSdk
+subprojects {
+    plugins.withId("com.android.library") {
+        afterEvaluate {
+            extensions.configure<com.android.build.gradle.LibraryExtension> {
+                compileSdk = 37
+            }
+        }
+    }
+}
+"""
+        open(root_kts, 'w', encoding='utf-8').write(r)
+        print('root kts patched')
+elif os.path.exists(root_grv):
+    r = open(root_grv, encoding='utf-8').read()
+    if 'Hu92CompileSdk' not in r:
+        r += """
+// Hu92CompileSdk
+subprojects {
+    plugins.withId('com.android.library') {
+        afterEvaluate {
+            android { compileSdk = 37 }
+        }
+    }
+}
+"""
+        open(root_grv, 'w', encoding='utf-8').write(r)
+        print('root groovy patched')
+
+g = open(gp, encoding='utf-8').read()
+g2 = re.sub(r'compileSdk(Version)?\s*=?\s*flutter\.compileSdkVersion', 'compileSdk = 37', g)
+if g2 != g:
+    open(gp, 'w', encoding='utf-8').write(g2)
+    print('app compileSdk -> 37')
+
+with open('android/gradle.properties', 'a', encoding='utf-8') as f:
+    f.write('\nkotlin.jvm.target.validation.mode=warning\n')
+
 print('android patch done')
