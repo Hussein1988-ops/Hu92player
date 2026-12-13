@@ -128,7 +128,7 @@ class Hu92Engine {
             androidNotificationChannelName: 'Hu92player',
             androidNotificationOngoing: true,
           ),
-        );
+        ).timeout(const Duration(seconds: 8));
       } catch (e) {
         debugPrint('audio_service init failed: $e');
       }
